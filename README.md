@@ -26,7 +26,7 @@ The **Custom view** link in the sidebar (`/view/`) opens a simple operator page:
 | `meca_lmi` | Mecademic (`mecademic`) | 192.168.0.20 | Carries the LMI sensor through the scan |
 | `meca_insert` | Mecademic (`mecademic`) | 192.168.0.21 | Inserts the part, corrected by the scan |
 | `lmi_sensor` | LMI Gocator (`lmi`) | 192.168.0.10, ports 8190 | Measures x / z of the part |
-| `asyril` | Asyril Eye+ (`asyril`) | 192.168.0.50, recipe 13843 | Presents parts and returns their pose. Calibration recipe: 13186 |
+| `asyril` | Asyril Eye+ (`asyril`) | 192.168.0.60, recipe 13843 | Presents parts and returns their pose. Calibration recipe: 13186 |
 
 ## Robot programs
 
@@ -40,13 +40,13 @@ All motion lives in programs saved on the controllers. They must exist there bef
 | `scara` | `14` | Release the held part | – | HOME (part held), Retract, *Release SCARA part* |
 | `scara` | `stand_pick` / `calib_place` / `calib_pick` / `stand_place` | Calibration target handling | `CalibPoses.x`, `CalibPoses.y` | CALIBRATION |
 | `meca_lmi` | `21` | Home pose | – | HOME |
-| `meca_lmi` | `22` | Parked, ready to scan | – | HOME, Present part (first cycle), Retract |
+| `meca_lmi` | `22` | Parked, ready to scan | – | HOME, Pick part and pre-scan (first cycle only) |
 | `meca_lmi` | `23` | Approach the scan start | – | Present part |
-| `meca_lmi` | `24` | Scan pass. Sets checkpoint **222** where the sensor must trigger | – | Scan part, Verify insertion, *Scan* |
-| `meca_insert` | `31` | Standby | – | HOME, Retract |
-| `meca_insert` | `32` | Ready above the station | – | Present part |
+| `meca_lmi` | `24` | Scan pass. Sets checkpoint **222** where the sensor must trigger | – | Pre-scan, Scan part, Verify insertion, *Scan* |
+| `meca_insert` | `31` | Standby | – | HOME |
+| `meca_insert` | `32` | Ready above the station | – | Pre-scan, Present part |
 | `meca_insert` | `insertion` | Insert | `x_offset`, `z_offset` (mm) | Insert part |
-| `meca_insert` | `retract_from_inspect` | Retract from the station | – | Retract |
+| `meca_insert` | `retract_from_inspect` | Retract from the station | – | Pre-scan, Retract |
 
 **How Python waits for a program.** The new framework's standard waits for a `SetCheckpoint(<n>)` on the program's last line. A `WaitIdle()` right after `StartProgram` can in principle return too early in the app's asynchronous mode. These programs don't end with a checkpoint yet, so they are still waited for with `WaitIdle()`, as before. To switch a program over, add `SetCheckpoint(<n>)` as its last line on the controller and put `<n>` in its `Program(...)` entry in `robot_programs.py`. No other file changes. Use numbers 1-9 for home/calibration programs and 11+ for production, unique per robot.
 
@@ -54,22 +54,26 @@ All motion lives in programs saved on the controllers. They must exist there bef
 
 | Task | Steps |
 |---|---|
-| PROD cycle | Pick part from feeder → Present part → Scan part → Insert part → Verify insertion → Retract |
+| PROD cycle | Pick part and pre-scan → Present part → Scan part → Insert part → Verify insertion → Retract |
 | HOME | Park LMI robot → Home SCARA (releases a held part) → Home insertion robot → Home LMI robot |
 | CALIBRATION | Start feeder calibration → Take calibration target → Capture calibration images (4 poses) → Return calibration target → Compute calibration → Restart feeder production |
 | SHIPMENT | Not defined for this cell yet (logs and does nothing) |
 
 In a cycle:
-- **Pick part from feeder** is skipped when the SCARA still holds a part. Otherwise it repeats pick → (shake feeder) until the vacuum holds a part. After `max_pick_attempts` it faults the cell with a message to check the feeder.
+- **Pick part and pre-scan** runs two branches at the same time:
+  - **Pick:** the Asyril takes a fresh image and gives a pose, then the SCARA picks (`12`), until the vacuum holds a part. The feeder is shaken after each miss. If the SCARA already holds a part, it is used. If no part is held after `max_pick_attempts`, the cycle ends there without a fault and the next cycle tries again.
+  - **Pre-scan:** `meca_lmi` is parked (`22`), on the first cycle only. `meca_insert` goes to `32` and turns J6 by +180° at 50 % joint velocity (Python-side moves). `meca_lmi` runs a scan pass (`24`), whose result is not read. `meca_insert` turns J6 back and starts `retract_from_inspect`.
+- **Present part** waits for `meca_lmi` and `meca_insert` to be idle, then runs `32` and `13` together, then `23`.
 - **Insert part** and **Verify insertion** only run when one of the `scan_retries` scans gave a valid x and z. Otherwise the part is not inserted (`scan_fail_count` + 1) and the cycle goes on to Retract.
-- In **Retract**, `meca_insert` heads to standby while the next cycle already picks.
+- The insertion offsets are `x_offset = −x + insert_y_offset_mm` and `z_offset = −z + insert_z_offset_mm`.
+- In **Retract**, `meca_insert` runs `retract_from_inspect` and the SCARA runs `11` then `14`. The cycle then waits for all three robots. `meca_insert` and `meca_lmi` stay where they are: the next cycle starts from there.
 
 ## Manual actions (Manual tab and custom view)
 
 | Button | What it does |
 |---|---|
 | Scan (inspection only) | One scan pass with `meca_lmi` + LMI. The result goes to the log and the custom view |
-| Asyril pick | The SCARA picks one part from the feeder and keeps it. Faults if the feeder has none |
+| Asyril pick | The Asyril takes a fresh image and the SCARA picks one part and keeps it. Faults if the feeder has none |
 | Release SCARA part | The SCARA releases its part, then goes home |
 | Shake feeder | Vibrates the Asyril and prepares a new part. No robot moves |
 
@@ -81,16 +85,17 @@ They call the same functions as the PROD cycle (`prod.py`) and don't change the 
 |---|---|---|---|
 | `program_timeout_s` | param | 120 | Longest one robot program may take before the task faults (s) |
 | `scara_vacuum_threshold_kpa` | param | 60 | Vacuum (absolute, kPa) above which the SCARA holds a part |
-| `max_pick_attempts` | param | 10 | Pick attempts before the cycle faults |
-| `feeder_retries` | param | 5 | Part requests per pick attempt (near-vertical parts are skipped) |
-| `scan_retries` | param | 3 | Scans per cycle until x and z are valid |
+| `max_pick_attempts` | param | 5 | Pick attempts per cycle. No part after all of them ends the cycle (no fault) |
+| `scan_retries` | param | 2 | Scans per cycle until x and z are valid |
+| `insert_y_offset_mm` | param | 0.2 | Added to `x_offset` of `meca_insert` (mm) |
+| `insert_z_offset_mm` | param | 0 | Added to `z_offset` of `meca_insert` (mm) |
 | `scan_settle_s` | param | 0.5 | Pause after a scan pass before reading the result (s) |
 | `cycle_wait_s` | param | 0 | Idle pause between cycles (s) |
 | `part_count` | variable | 0 | Parts inserted |
 | `pick_try_count`, `pick_success_count` | variable | 0 | Pick attempts / successful picks |
 | `scan_try_count`, `scan_success_count` | variable | 0 | Scans / valid scans |
 | `scan_fail_count` | variable | 0 | Cycles without a valid scan |
-| `last_scan_x_mm`, `last_scan_z_mm` | variable | 0 | Last valid measurement (mm). The insertion uses its negative |
+| `last_scan_x_mm`, `last_scan_z_mm` | variable | 0 | Last valid measurement (mm) |
 | `lmi_robot_in_position` | variable | false | `meca_lmi` already parked for the next scan (reset at PROD start) |
 
 The counters (`part_count` to `scan_fail_count`) reset at each PROD start and are kept across app restarts (`context.state.json`).
@@ -113,11 +118,11 @@ The counters (`part_count` to `scan_fail_count`) reset at each PROD start and ar
 
 - [ ] Confirm the program descriptions in the table above. They come from how the code uses each program.
 - [ ] Check that `program_timeout_s` (120 s) covers the longest program, the calibration ones included. Before the migration there was no timeout.
-- [ ] Check `max_pick_attempts` (10). The old code retried picks forever.
 - [ ] When convenient, end each program with `SetCheckpoint(<n>)` and fill in `robot_programs.py` (see "How Python waits for a program").
 
 ## Tested
 
 - 2026-11-25, simulated: `check_workspace.py` (new-workspace skill) reported 0 errors and 0 warnings. INITIALIZE, HOME, CALIBRATION, SHIPMENT, the 4 manual actions and 4 PROD cycles + STOP ran on simulated devices. The custom view was loaded against the running app.
 - 2026-11-25, branch tests with scripted fake devices: pick after a feeder shake, part already held, max pick attempts, near-vertical parts, invalid scans, `meca_lmi` parked on the first cycle only. The robot program order per robot matches the pre-migration code.
-- Hardware: not yet.
+- 2026-11-25, ported `origin/old` (`ce4d9e4`, the last version that ran on the cell): pick in parallel with the pre-scan, fresh Asyril image per pick, 5 pick attempts without a fault, 2 scans, insertion offset params, shorter retract. Simulated run and checker: 0 errors, 0 warnings. Branch tests with scripted fakes check the program order per robot against `origin/old`.
+- Hardware: the ported version has not run on the cell yet.

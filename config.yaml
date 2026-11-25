@@ -89,7 +89,7 @@ manual_actions:
 # own "Manual: <key>" step, so such a sequence never advances.)
 sequences:
   prod_cycle:
-    - Pick part from feeder         # skipped when the SCARA still holds a part
+    - Pick part and pre-scan        # a cycle with no part picked ends here
     - Present part
     - Scan part
     - Insert part                   # these two only when the scan was valid

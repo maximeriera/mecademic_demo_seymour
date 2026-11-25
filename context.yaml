@@ -36,21 +36,27 @@ params:
 
   max_pick_attempts:
     type: int
-    default: 10
-    editable_when_idle: true
-    description: Pick attempts (with a feeder shake between them) before the cycle faults.
-
-  feeder_retries:
-    type: int
     default: 5
     editable_when_idle: true
-    description: Part requests to the Asyril per pick attempt; near-vertical parts (rz ≈ 90°) are skipped.
+    description: Pick attempts per cycle (feeder shaken between them). None held after all of them ends the cycle; the next one tries again.
 
   scan_retries:
     type: int
-    default: 3
+    default: 2
     editable_when_idle: true
     description: LMI scans per cycle until x and z are valid. Without a valid scan the part is not inserted.
+
+  insert_y_offset_mm:
+    type: float
+    default: 0.2
+    editable_when_idle: true
+    description: Added to robot variable x_offset of meca_insert (after the scan correction), mm.
+
+  insert_z_offset_mm:
+    type: float
+    default: 0.0
+    editable_when_idle: true
+    description: Added to robot variable z_offset of meca_insert (after the scan correction), mm.
 
   scan_settle_s:
     type: float
@@ -117,13 +123,13 @@ variables:
     type: float
     default: 0.0
     editable_when_idle: false
-    description: X measured by the last valid scan, mm (the insertion uses its negative as x_offset).
+    description: X measured by the last valid scan, mm (x_offset = -this + insert_y_offset_mm).
 
   last_scan_z_mm:
     type: float
     default: 0.0
     editable_when_idle: false
-    description: Z measured by the last valid scan, mm (the insertion uses its negative as z_offset).
+    description: Z measured by the last valid scan, mm (z_offset = -this + insert_z_offset_mm).
 
   lmi_robot_in_position:
     type: bool

@@ -6,14 +6,19 @@ cycle where it is (a robot wait raises) and skips the exit home. Nothing here
 checks for STOP or ABORT.
 
 Sequence (declared under ``sequences: prod_cycle`` in config.yaml):
-  1. Pick part from feeder   scara picks from the Asyril until its vacuum holds a part
-                             (skipped when it already holds one)
-  2. Present part            meca_lmi parked (first cycle), meca_insert ready + scara
-                             presents the part at the same time, then meca_lmi approaches
+  1. Pick part and pre-scan  two branches at the same time:
+                               - scara picks from the Asyril until its vacuum holds a part,
+                                 at most ``max_pick_attempts`` times (feeder shaken between)
+                               - meca_lmi parked (first cycle only); meca_insert goes ready
+                                 and turns J6 by 180°; meca_lmi runs a scan pass; meca_insert
+                                 turns back and starts retracting
+                             No part after every attempt: the cycle ends here, the next
+                             one tries again.
+  2. Present part            meca_insert ready + scara presents the part, then meca_lmi approaches
   3. Scan part               LMI scan, up to ``scan_retries`` times until x and z are valid
-  4. Insert part             meca_insert inserts, corrected by the scan     } only when the
-  5. Verify insertion        second scan pass after the insertion           } scan was valid
-  6. Retract                 meca_insert retracts; every robot heads back for the next cycle
+  4. Insert part             meca_insert inserts, corrected by the scan      } only when the
+  5. Verify insertion        second scan pass after the insertion            } scan was valid
+  6. Retract                 meca_insert retracts, scara goes home and releases the part
 
 Robot programs are listed in robot_programs.py; the functions shared with the
 Manual tab (asyril_pick, scan_once, release_part, shake_feeder) live here so a
@@ -29,13 +34,14 @@ from core import AppContext
 from devices import AsyrilEyePlus, Device, LMISensor, MecaRobot
 
 import robot_programs as rp
-from cell_tools import expect_checkpoint, or_simulated
+from cell_tools import expect_checkpoint, in_parallel, or_simulated
 
-#: The feeder reports rz in degrees. Parts within this many degrees of 90 are
-#: known to fail downstream, so the feeder is asked for another one.
-REJECTED_RZ_DEG, REJECTED_RZ_TOLERANCE_DEG = 90.0, 10.0
 #: Scan values arrive in micrometres; robot variables take millimetres.
 UM_PER_MM = 1000.0
+#: Pre-scan: meca_insert turns its J6 by this much (deg) at this joint velocity (%)
+#: while meca_lmi scans, then turns back. Python-side moves, queued after INSERT_READY.
+PRE_SCAN_J6_TURN_DEG = 180.0
+PRE_SCAN_JOINT_VEL_PCT = 50
 
 # What simulated devices "return", so the simulated smoke test runs the whole
 # cycle. Real drivers always return a value for these calls.
@@ -60,35 +66,20 @@ def scara_part_in_hand(devices: Dict[str, Device], context: AppContext) -> bool:
     return abs(pressure) > threshold
 
 
-def request_part(devices: Dict[str, Device], context: AppContext) -> Optional[dict]:
-    """Ask the Asyril for a pickable part. Returns its pose, or None when it has none.
-
-    Parts near rz = 90° are skipped (another one is requested), at most
-    ``feeder_retries`` requests in all. ``get_part()`` blocks until the Eye+
-    answers (its part timeout, 30 s) and is not interrupted by ABORT.
-    """
-    asyril: AsyrilEyePlus = devices["asyril"]
-    retries = int(context.get_param("feeder_retries", 5))
-    for attempt in range(1, retries + 1):
-        pose = or_simulated(asyril.api.get_part(), SIMULATED_PART)
-        if pose.get("resp") != 200:
-            asyril.logger.warning(f"No part pose from the feeder: {pose}")
-            return None
-        if abs(pose["rz"] - REJECTED_RZ_DEG) < REJECTED_RZ_TOLERANCE_DEG:
-            asyril.logger.info(f"Part at rz={pose['rz']:.1f}° skipped (attempt {attempt}/{retries}).")
-            continue
-        asyril.logger.info(f"Part pose: x={pose['x']}, y={pose['y']}, rz={pose['rz']}")
-        return pose
-    asyril.logger.warning(f"Only near-vertical parts after {retries} requests.")
-    return None
-
-
 def asyril_pick(devices: Dict[str, Device], context: AppContext) -> bool:
-    """Get a part pose from the Asyril and run the SCARA pick there. False when the feeder had none."""
+    """Have the Asyril take a fresh image, get a part pose, and run the SCARA pick there.
+
+    Returns False (nothing moved) when the feeder gave no pose. ``get_part()``
+    blocks until the Eye+ answers (its part timeout, 30 s) and is not
+    interrupted by ABORT.
+    """
     scara: MecaRobot = devices["scara"]
-    pose = request_part(devices, context)
-    if pose is None:
-        scara.logger.warning("No pickable part on the feeder: pick skipped.")
+    asyril: AsyrilEyePlus = devices["asyril"]
+    asyril.api.force_take_image()
+    pose = or_simulated(asyril.api.get_part(), SIMULATED_PART)
+    asyril.logger.info(f"Part pose response: {pose}")
+    if pose.get("resp") != 200:
+        scara.logger.warning("No part pose from the feeder: pick skipped.")
         return False
     # Robot variables read by the pick program.
     scara.api.SetVariable(name="PickPose.x", value=pose["x"])
@@ -159,37 +150,77 @@ def _increment(context: AppContext, name: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# The two branches of step 1 — they run in their own threads, so no context.step() inside
+# ---------------------------------------------------------------------------
+
+def pick_until_held(devices: Dict[str, Device], context: AppContext) -> bool:
+    """Pick until the SCARA's vacuum holds a part, at most ``max_pick_attempts`` times.
+
+    True when a part is held (also when one already was), False after every
+    attempt failed. The feeder is shaken after each failed attempt.
+    """
+    if scara_part_in_hand(devices, context):
+        devices["scara"].logger.info("SCARA already holds a part: no pick.")
+        return True
+    for _ in range(int(context.get_param("max_pick_attempts", 5))):
+        _increment(context, "pick_try_count")
+        asyril_pick(devices, context)
+        if scara_part_in_hand(devices, context):
+            _increment(context, "pick_success_count")
+            return True
+        shake_feeder(devices, context)
+    return False
+
+
+def pre_scan(devices: Dict[str, Device], context: AppContext) -> None:
+    """meca_insert ready with J6 turned while meca_lmi runs a scan pass, then meca_insert retracts.
+
+    The retract is started, not waited for: "Present part" waits for meca_insert.
+    """
+    meca_lmi: MecaRobot = devices["meca_lmi"]
+    meca_insert: MecaRobot = devices["meca_insert"]
+    timeout = timeout_s(context)
+
+    if not context.get_variable("lmi_robot_in_position", False):
+        rp.run(meca_lmi, rp.LMI_PARK, timeout=timeout)
+        context.set_variable("lmi_robot_in_position", True)
+
+    rp.start(meca_insert, rp.INSERT_READY)
+    meca_insert.api.SetJointVel(PRE_SCAN_JOINT_VEL_PCT)
+    meca_insert.api.MoveJointsRel(0, 0, 0, 0, 0, PRE_SCAN_J6_TURN_DEG)
+    meca_insert.api.WaitIdle(timeout=timeout)
+
+    scan_pass(devices, context)
+
+    meca_insert.api.MoveJointsRel(0, 0, 0, 0, 0, -PRE_SCAN_J6_TURN_DEG)
+    rp.start(meca_insert, rp.INSERT_RETRACT)
+
+
+# ---------------------------------------------------------------------------
 # The cycle
 # ---------------------------------------------------------------------------
 
 def prod_cycle(devices: Dict[str, Device], context: AppContext):
-    """Pick, present, scan, insert, verify, retract."""
+    """Pick (with pre-scan), present, scan, insert, verify, retract."""
     scara: MecaRobot = devices["scara"]
     meca_lmi: MecaRobot = devices["meca_lmi"]
     meca_insert: MecaRobot = devices["meca_insert"]
     timeout = timeout_s(context)
 
-    # 1. Pick until the vacuum holds a part (none needed if one is still held).
-    if not scara_part_in_hand(devices, context):
-        with context.step("Pick part from feeder"):
-            max_attempts = int(context.get_param("max_pick_attempts", 10))
-            for _ in range(max_attempts):
-                _increment(context, "pick_try_count")
-                asyril_pick(devices, context)
-                if scara_part_in_hand(devices, context):
-                    _increment(context, "pick_success_count")
-                    break
-                with context.step("Shake feeder"):
-                    shake_feeder(devices, context)
-            else:
-                raise RuntimeError(f"No part picked after {max_attempts} attempts: check the parts "
-                                   f"on the Asyril platform and the SCARA vacuum.")
+    # 1. Pick and pre-scan at the same time. in_parallel waits for both
+    #    branches and re-raises the first error (ABORT included).
+    with context.step("Pick part and pre-scan"):
+        picked, _ = in_parallel(lambda: pick_until_held(devices, context),
+                                lambda: pre_scan(devices, context))
+    if not picked:
+        scara.logger.warning(f"No part picked after {context.get_param('max_pick_attempts', 5)} "
+                             f"attempts: cycle ends, the next one tries again.")
+        return
 
     # 2. Bring the part and the robots to the station.
     with context.step("Present part"):
-        if not context.get_variable("lmi_robot_in_position", False):
-            rp.run(meca_lmi, rp.LMI_PARK, timeout=timeout)
-            context.set_variable("lmi_robot_in_position", True)
+        meca_lmi.api.WaitIdle(timeout=timeout)
+        meca_insert.api.WaitIdle(timeout=timeout)       # the retract started by pre_scan
         insert_ready = rp.start(meca_insert, rp.INSERT_READY)
         present = rp.start(scara, rp.SCARA_PRESENT)
         present.wait(timeout=timeout)
@@ -199,7 +230,7 @@ def prod_cycle(devices: Dict[str, Device], context: AppContext):
     # 3. Scan until x and z are both valid.
     with context.step("Scan part"):
         measured = None
-        for _ in range(int(context.get_param("scan_retries", 3))):
+        for _ in range(int(context.get_param("scan_retries", 2))):
             _increment(context, "scan_try_count")
             measured = scan_once(devices, context)
             if measured is not None:
@@ -211,11 +242,14 @@ def prod_cycle(devices: Dict[str, Device], context: AppContext):
         context.set_variable("last_scan_x_mm", x_mm)
         context.set_variable("last_scan_z_mm", z_mm)
 
-        # 4. Insert, corrected by the scan.
+        # 4. Insert, corrected by the scan and the operator offsets.
         with context.step("Insert part"):
-            meca_insert.logger.info(f"Insertion offsets from the scan: x={-x_mm} mm, z={-z_mm} mm")
-            meca_insert.api.SetVariable("x_offset", -x_mm)
-            meca_insert.api.SetVariable("z_offset", -z_mm)
+            x_offset = -x_mm + float(context.get_param("insert_y_offset_mm", 0.0))
+            z_offset = -z_mm + float(context.get_param("insert_z_offset_mm", 0.0))
+            meca_insert.logger.info(f"Scan x={x_mm} mm, z={z_mm} mm -> "
+                                    f"x_offset={x_offset} mm, z_offset={z_offset} mm")
+            meca_insert.api.SetVariable("x_offset", x_offset)
+            meca_insert.api.SetVariable("z_offset", z_offset)
             rp.run(meca_insert, rp.INSERT_INSERT, timeout=timeout)
 
         # 5. Second pass to verify the insertion (logged and shown in the custom view).
@@ -226,16 +260,12 @@ def prod_cycle(devices: Dict[str, Device], context: AppContext):
         _increment(context, "scan_fail_count")
         meca_insert.logger.warning("No valid scan: part not inserted, cycle goes on to retract.")
 
-    # 6. Retract and send every robot back for the next cycle.
+    # 6. Retract, then wait for every robot before the next cycle.
     with context.step("Retract"):
         rp.run(meca_insert, rp.INSERT_RETRACT, timeout=timeout)
-        # meca_insert goes to standby while the next cycle picks: not waited for
-        # here; its queue runs INSERT_READY after it in the next cycle.
-        rp.start(meca_insert, rp.INSERT_STANDBY)
-        scara_back = rp.start(scara, rp.SCARA_HOME, rp.SCARA_RELEASE)
-        lmi_back = rp.start(meca_lmi, rp.LMI_PARK)
-        scara_back.wait(timeout=timeout)
-        lmi_back.wait(timeout=timeout)
+        rp.start(scara, rp.SCARA_HOME, rp.SCARA_RELEASE).wait(timeout=timeout)
+        meca_lmi.api.WaitIdle(timeout=timeout)
+        meca_insert.api.WaitIdle(timeout=timeout)
 
     # Optional pause between cycles. Outside any step: it shows as idle time.
     time.sleep(float(context.get_param("cycle_wait_s", 0.0)))
