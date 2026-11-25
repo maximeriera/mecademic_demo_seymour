@@ -46,7 +46,7 @@ devices:
 
   asyril:
     type: "asyril"
-    ip_address: "192.168.0.50"      # Eye+ controller
+    ip_address: "192.168.0.60"      # Eye+ controller
     recipe: 13843                   # production recipe (calibration uses 13186, see calib.py)
     port: 7171
 
