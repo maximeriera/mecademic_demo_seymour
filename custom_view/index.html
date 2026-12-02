@@ -3,12 +3,16 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Seymour | Operator</title>
+    <title>Seymour | Process</title>
     <!-- Brand font, colour tokens, buttons and status box from the standard app. -->
     <link rel="stylesheet" href="/static/css/app.css">
     <style>
+        /* Big-screen display (27" / 1440p and up): everything is sized in em, so the
+           text, header, stations and tiles grow with the screen width. 16 px (the
+           browser default) up to ~1600 px wide, then up to 26 px on a 4K screen. */
+        html { font-size: clamp(16px, calc(0.75vw + 4px), 26px); }
         body { justify-content: flex-start; padding: 0 16px 24px; }
-        .screen { width: min(100%, 1200px); display: flex; flex-direction: column; gap: 14px; padding-top: 10px; }
+        .screen { width: 100%; display: flex; flex-direction: column; gap: 14px; padding-top: 10px; }
         .screen .view-topbar { width: 100%; margin-bottom: 0; }
 
         .panel {
@@ -16,6 +20,7 @@
             border: 1px solid var(--color-border);
             border-radius: var(--radius);
             padding: 14px 16px;
+            min-width: 0;
         }
         .panel h2 {
             margin: 0 0 10px;
@@ -25,31 +30,119 @@
             text-transform: uppercase;
             color: var(--color-muted);
         }
-        .buttons { display: flex; flex-wrap: wrap; gap: 8px; }
-        .buttons button { flex: 1 1 130px; min-height: 44px; }
-        button:disabled { opacity: 0.35; cursor: not-allowed; transform: none; }
+        .panel-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+        .panel-head h2 { margin: 0; flex: 1; }
+        .panel-head a, .panel-head button.link {
+            font-size: 0.8em; color: var(--color-muted); background: none; border: 0;
+            padding: 2px 4px; cursor: pointer; text-decoration: none; min-height: 0;
+        }
+        .panel-head a:hover, .panel-head button.link:hover { color: var(--color-text); }
 
+        .buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+        .buttons button { flex: 1 1 120px; min-height: 40px; }
+        button:disabled { opacity: 0.35; cursor: not-allowed; transform: none; }
+        #message { min-height: 1.3em; font-size: 0.9em; margin-top: 6px; }
+
+        .ok { color: var(--color-accent); }
+        .bad { color: var(--color-red); }
+        .muted { color: var(--color-muted); }
+
+        /* ---- Process flow --------------------------------------------- */
+        .flow-panel { padding: 8px 10px; }
+        .flow { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; }
+        .station {
+            position: relative;
+            background: var(--color-panel-2);
+            border: 2px solid transparent;
+            border-radius: var(--radius-control);
+            padding: 5px 9px;
+            min-width: 0;
+            transition: border-color 0.2s, box-shadow 0.2s;
+        }
+        .station:not(:last-child)::after {           /* arrow to the next station */
+            content: "";
+            position: absolute; top: 50%; right: -14px;
+            border: 5px solid transparent; border-left: 7px solid var(--color-muted);
+            transform: translateY(-50%);
+            opacity: 0.6;
+        }
+        .station.active { border-color: var(--color-accent); box-shadow: 0 0 0 3px var(--color-accent-soft); }
+        .station.active .st-title { color: var(--color-accent); }
+        .st-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+        .st-num { color: var(--color-muted); font-weight: 700; margin-right: 5px; }
+        .st-title { font-weight: 700; font-size: 0.9em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .st-dev { display: inline-flex; gap: 3px; flex: none; }
+        .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--color-muted); flex: none; }
+        .dot.on { background: var(--color-accent); }
+        .dot.fault { background: var(--color-red); }
+        .st-phase {
+            margin-left: auto; flex: none;
+            font-size: 0.6em; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+            color: var(--color-accent);
+        }
+        .st-value {
+            font-variant-numeric: tabular-nums; font-size: 0.8em; color: var(--color-muted);
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .station.active .st-value { color: var(--color-text); }
+        @media (max-width: 900px) {
+            .flow { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+            .station::after { display: none; }
+        }
+
+        /* ---- Embedded vendor views ------------------------------------ */
+        .two-col { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+        @media (max-width: 900px) { .two-col { grid-template-columns: minmax(0, 1fr); } }
+        .embed {
+            position: relative;
+            aspect-ratio: var(--embed-ratio, 1.5);   /* set from EMBEDS.<key>.aspect */
+            min-height: 220px;
+            border-radius: var(--radius-control);
+            overflow: hidden;
+            background: var(--color-bg);
+        }
+        .embed iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
+        .embed .overlay {
+            position: absolute; inset: 0;
+            display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+            background: var(--color-panel-2); color: var(--color-muted); text-align: center; padding: 16px;
+        }
+        .embed .overlay[hidden] { display: none; }
+
+        /* ---- Measurements --------------------------------------------- */
         .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
         .tile { background: var(--color-panel-2); border-radius: var(--radius-control); padding: 10px 12px; }
         .tile .label { font-size: 0.75em; color: var(--color-muted); }
         .tile .value { font-size: 1.9em; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; }
         .tile .sub { font-size: 0.75em; color: var(--color-muted); font-variant-numeric: tabular-nums; }
 
-        .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-        @media (max-width: 760px) { .two-col { grid-template-columns: 1fr; } }
+        .trend svg { width: 100%; height: 10.5em; display: block; }
+        .trend .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 0.85em; font-variant-numeric: tabular-nums; margin-top: 6px; }
+        .trend .legend i { display: inline-block; width: 14px; height: 3px; vertical-align: middle; margin-right: 6px; border-radius: 2px; }
+        .trend .grid { stroke: var(--color-border); stroke-width: 1; }
+        .trend .axis-label { fill: var(--color-muted); font-size: 0.65em; }
+        .line-x { stroke: var(--color-blue); }
+        .line-z { stroke: var(--color-orange); }
+        .pt-x { fill: var(--color-blue); }
+        .pt-z { fill: var(--color-orange); }
+        .bg-x { background: var(--color-blue); }
+        .bg-z { background: var(--color-orange); }
 
         table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 0.9em; }
         th, td { text-align: right; padding: 4px 6px; border-bottom: 1px solid var(--color-border); }
         th:first-child, td:first-child { text-align: left; }
         th { color: var(--color-muted); font-weight: 600; font-size: 0.85em; }
-        .ok { color: var(--color-accent); }
-        .bad { color: var(--color-red); }
-        .muted { color: var(--color-muted); }
 
+        details.panel > summary {
+            cursor: pointer; list-style: none;
+            font-size: 0.75em; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+            color: var(--color-muted);
+        }
+        details.panel > summary::before { content: "▸ "; }
+        details.panel[open] > summary::before { content: "▾ "; }
+        details.panel[open] > summary { margin-bottom: 10px; }
         .manual button { flex: 1 1 200px; text-align: left; padding: 10px 12px; }
         .manual button small { display: block; font-weight: 400; color: var(--color-muted); margin-top: 3px; white-space: normal; }
-
-        #message { min-height: 1.3em; font-size: 0.9em; }
     </style>
 </head>
 <body>
@@ -57,18 +150,36 @@
     <!-- Logo, system status and current step, from view-header.js. -->
     <div id="view-topbar"></div>
 
-    <section class="panel">
-        <h2>Cell</h2>
-        <div class="buttons">
-            <button class="btn-init"  data-post="/api/initialize" data-when="Off Ready Faulted">Initialize</button>
-            <button class="btn-task"  data-post="/api/task/home" data-when="Ready">Home</button>
-            <button class="btn-start" data-post="/api/task/prod" data-when="Ready">Start production</button>
-            <button class="btn-stop"  data-post="/api/stop" data-when="Busy">Stop (end of cycle)</button>
-            <button class="btn-abort" data-post="/api/abort" data-when="Busy">Abort</button>
-            <button class="btn-clear" data-post="/api/clear_faults" data-when="Faulted">Clear faults</button>
-        </div>
-        <div id="message" class="muted"></div>
+    <!-- Process flow: the active station lights up with the running step. -->
+    <section class="panel flow-panel">
+        <div class="flow" id="flow"></div>
     </section>
+
+    <!-- Live views served by the devices themselves (iframes, URLs in EMBEDS below). -->
+    <div class="two-col">
+        <section class="panel">
+            <div class="panel-head">
+                <h2>Asyril 80: feeder vision</h2>
+                <button class="link" data-reload="asyril" title="Reload this view">⟳ Reload</button>
+                <a data-open="asyril" target="_blank" rel="noopener" title="Open EYE+ Studio in a new tab">Open EYE+ ↗</a>
+            </div>
+            <div class="embed" id="embed-asyril">
+                <iframe title="Asyril EYE+ feeder image" referrerpolicy="no-referrer" allow="fullscreen" scrolling="no"></iframe>
+                <div class="overlay">Connecting to the Asyril…</div>
+            </div>
+        </section>
+        <section class="panel">
+            <div class="panel-head">
+                <h2>LMI Gocator: 3D scan</h2>
+                <button class="link" data-reload="gopxl" title="Reload this view">⟳ Reload</button>
+                <a data-open="gopxl" target="_blank" rel="noopener" title="Open GoPxL in a new tab">Open GoPxL ↗</a>
+            </div>
+            <div class="embed" id="embed-gopxl">
+                <iframe title="LMI GoPxL 3D surface" referrerpolicy="no-referrer" allow="fullscreen" scrolling="no"></iframe>
+                <div class="overlay">Connecting to the LMI sensor…</div>
+            </div>
+        </section>
+    </div>
 
     <section class="panel">
         <h2>Production (since start)</h2>
@@ -81,6 +192,15 @@
     </section>
 
     <div class="two-col">
+        <section class="panel trend">
+            <h2>Scan position trend (mm)</h2>
+            <svg id="trend" role="img" aria-label="Scan X and Z over the last scans"></svg>
+            <div class="legend">
+                <span><i class="bg-x"></i>X <b id="trend-x">–</b></span>
+                <span><i class="bg-z"></i>Z <b id="trend-z">–</b></span>
+                <span class="bad">▮ invalid scan</span>
+            </div>
+        </section>
         <section class="panel">
             <h2>Last scans</h2>
             <table>
@@ -88,29 +208,99 @@
                 <tbody id="scans"><tr><td colspan="4" class="muted">No scan yet.</td></tr></tbody>
             </table>
         </section>
-
-        <section class="panel">
-            <h2>Manual actions</h2>
-            <div class="buttons manual" id="manual"><span class="muted">Loading…</span></div>
-        </section>
     </div>
+
+    <details class="panel">
+        <summary>Manual actions</summary>
+        <div class="buttons manual" id="manual"><span class="muted">Loading…</span></div>
+        <div id="message" class="muted"></div>
+    </details>
 </div>
 
 <script src="/static/js/view-header.js"></script>
 <script>
 (function () {
     'use strict';
+
+    // =====================================================================
+    // Embedded device views. Hosts come from config.yaml (ip_address of the
+    // named device, via /api/info). The `host` values below are only used
+    // when that lookup fails.
+    //
+    // GoPxL: to show other outputs, arrange the 3D view in GoPxL, click the
+    // chain icon next to "Pin an output" ("Copy displayed outputs for use in
+    // GoHMI") and paste the copied URL into `url`. It then wins over
+    // `outputs`/`viewMode`. Data source ids: http://<sensor>/api/dataSources
+    // =====================================================================
+    const EMBEDS = {
+        asyril: {
+            device: 'asyril', host: '192.168.0.60',
+            path: '/dashboard/image',          // image-only dashboard; '/dashboard' = full one
+            // Frame width / height. EYE+ draws the image at its own ratio, left-aligned,
+            // so the frame must match it or a light band shows. 1.5 is EYE+'s default;
+            // if a band remains once images arrive, set the camera's width / height here.
+            aspect: 1.5,
+        },
+        gopxl: {
+            device: 'lmi_sensor', host: '192.168.0.10', webPort: 80,
+            viewMode: 'surface',               // surface | profile | image | perspective
+            outputs: [
+                'scan:LMILaserLineProfiler:scanner-0:topUniformSurface',
+                'tools:ProfileCircle-8:outputs:ToolRender',
+                'tools:ProfileCircle-11:outputs:ToolRender',
+            ],
+            url: null,                         // full URL from GoPxL's "copy for GoHMI" button
+            aspect: 1.5,                       // fills any size: same as the Asyril so the row lines up
+        },
+    };
+
+    // Process stations, left to right. `devices` feed the status dots.
+    const STATIONS = [
+        { key: 'feeder',  title: 'Asyril 80',      devices: ['asyril'] },
+        { key: 'pick',    title: 'SCARA pick',     devices: ['scara'] },
+        { key: 'present', title: 'Fixed position', devices: ['scara'] },
+        { key: 'scan',    title: 'LMI scan',       devices: ['lmi_sensor', 'meca_lmi'] },
+        { key: 'insert',  title: 'Meca500 insert', devices: ['meca_insert'] },
+    ];
+
+    // Top-level step (config.yaml sequences / manual actions) -> lit stations,
+    // with an optional phase label shown on a station.
+    const STEP_STATIONS = {
+        'Pick part and pre-scan': { feeder: '', pick: '', scan: 'pre-scan' },
+        'Present part':           { present: '' },
+        'Scan part':              { scan: 'scan' },
+        'Insert part':            { insert: '' },
+        'Verify insertion':       { scan: 'verify', insert: '' },
+        'Retract':                { insert: 'retract', pick: 'release' },
+        'Manual: scan':           { scan: 'manual' },
+        'Manual: asyril_pick':    { feeder: 'manual', pick: 'manual' },
+        'Manual: release_part':   { pick: 'release' },
+        'Manual: shake_feeder':   { feeder: 'shake' },
+    };
+
     const $ = (id) => document.getElementById(id);
-    const MAX_SCANS = 12;
+    const MAX_SCANS = 10;
+    const TREND_LEN = 30;
     let state = 'Off';
-    let scanCursor = null;
-    const scans = [];
+    let cursor = null;
+    const scans = [];                 // { time, value } newest last
+    const last = { pick: null, insert: null };
+    let devices = {};                 // device_id -> /api/info entry
+    let lastStep = null;
+    let vars = {};
+
+    // ------------------------------------------------------------------ utils
+    const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const num = (v, d = 2) => (typeof v === 'number' && isFinite(v)) ? v.toFixed(d) : '–';
+    const fmtS = (s) => (s === null || s === undefined) ? '–' : `${s.toFixed(1)} s`;
+    const rate = (ok, tries) => tries > 0 ? `${Math.round(100 * ok / tries)} %` : '–';
 
     function say(text, bad) {
         $('message').textContent = text || '';
         $('message').className = bad ? 'bad' : 'muted';
     }
 
+    // ------------------------------------------------------ manual actions
     async function post(url, confirmText) {
         if (confirmText && !window.confirm(confirmText)) return;
         say('Sending…');
@@ -130,12 +320,6 @@
             b.disabled = !b.dataset.when.split(' ').includes(state);
         });
     }
-
-    document.querySelectorAll('[data-post]').forEach((b) => {
-        const confirmText = b.classList.contains('btn-start') ? 'Start production? The robots will move.' :
-                            b.dataset.post === '/api/task/home' ? 'Home the cell? The robots will move.' : null;
-        b.addEventListener('click', () => post(b.dataset.post, confirmText));
-    });
 
     async function loadManualActions() {
         const box = $('manual');
@@ -164,17 +348,111 @@
         }
     }
 
-    const fmtS = (s) => (s === null || s === undefined) ? '–' : `${s.toFixed(1)} s`;
-    const rate = (ok, tries) => tries > 0 ? `${Math.round(100 * ok / tries)} %` : '–';
-    const fmtMm = (v) => (v === null || v === undefined) ? '–' : v.toFixed(3);
+    // ---------------------------------------------------------- process flow
+    function buildFlow() {
+        $('flow').innerHTML = STATIONS.map((s, i) => `
+            <div class="station" id="st-${s.key}">
+                <div class="st-head">
+                    <span class="st-title"><span class="st-num">${i + 1}</span>${esc(s.title)}</span>
+                    <span class="st-dev">${s.devices.map((d) => `<i class="dot" data-dev="${esc(d)}"></i>`).join('')}</span>
+                    <span class="st-phase" data-role="phase"></span>
+                </div>
+                <div class="st-value" data-role="value">–</div>
+            </div>`).join('');
+    }
+
+    function stationValue(key) {
+        const v = (name) => (vars[name] || {}).value;
+        const lastScan = scans.length ? scans[scans.length - 1].value : null;
+        switch (key) {
+            case 'feeder': {
+                const p = last.pick;
+                if (!p) return '<span class="muted">No pick yet</span>';
+                if (!p.ok) return '<span class="bad">No part found</span>';
+                return `x ${num(p.x)} · y ${num(p.y)} · rz ${num(p.rz, 1)}°`;
+            }
+            case 'pick':
+                return `${v('pick_success_count') ?? 0} / ${v('pick_try_count') ?? 0} picks held`;
+            case 'present':
+                return lastStep && lastStep.cycle ? `Cycle ${lastStep.cycle}` : '<span class="muted">Waiting</span>';
+            case 'scan':
+                if (!lastScan) return '<span class="muted">No scan yet</span>';
+                if (!lastScan.ok) return '<span class="bad">Invalid scan</span>';
+                return `X ${num(lastScan.x_mm, 3)} · Z ${num(lastScan.z_mm, 3)} mm`;
+            case 'insert': {
+                const i = last.insert;
+                const parts = `${v('part_count') ?? 0} inserted`;
+                if (!i) return parts;
+                return `Δx ${num(i.x_offset_mm, 3)} · Δz ${num(i.z_offset_mm, 3)} · ${parts}`;
+            }
+        }
+        return '–';
+    }
+
+    function renderFlow(step) {
+        const root = step && step.path && step.path.length ? step.path[0] : (step ? step.name : null);
+        const lit = (root && STEP_STATIONS[root]) || {};
+        STATIONS.forEach((s) => {
+            const el = $(`st-${s.key}`);
+            const on = Object.prototype.hasOwnProperty.call(lit, s.key);
+            el.classList.toggle('active', on);
+            el.querySelector('[data-role="phase"]').textContent = on ? lit[s.key] : '';
+            el.querySelector('[data-role="value"]').innerHTML = stationValue(s.key);
+        });
+        document.querySelectorAll('[data-dev]').forEach((dot) => {
+            const d = devices[dot.dataset.dev];
+            dot.className = 'dot' + (!d ? '' : d.faulted ? ' fault' : d.connected ? ' on' : '');
+            dot.title = `${dot.dataset.dev}: ` + (!d ? 'unknown device' : d.faulted ? 'faulted' : (d.link || (d.connected ? 'connected' : 'disconnected')));
+        });
+    }
+
+    // ----------------------------------------------------------- trend chart
+    function renderTrend() {
+        const svg = $('trend');
+        // Drawn at the chart's real pixel size, so text and points keep their shape at any screen width.
+        const W = Math.round(svg.clientWidth) || 600, H = Math.round(svg.clientHeight) || 170;
+        svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+        const em = parseFloat(getComputedStyle(svg).fontSize) || 16;
+        const PAD_L = 3.4 * em, PAD_R = 0.5 * em, PAD_T = 0.6 * em, PAD_B = 0.9 * em;
+        const pts = scans.slice(-TREND_LEN);
+        const valid = pts.filter((p) => p.value.ok);
+        const lastValid = valid.length ? valid[valid.length - 1].value : null;
+        $('trend-x').textContent = lastValid ? num(lastValid.x_mm, 3) : '–';
+        $('trend-z').textContent = lastValid ? num(lastValid.z_mm, 3) : '–';
+        if (!pts.length) {
+            svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" class="axis-label">No scan yet</text>`;
+            return;
+        }
+        const ys = valid.flatMap((p) => [p.value.x_mm, p.value.z_mm]).filter((y) => typeof y === 'number');
+        let lo = ys.length ? Math.min(...ys) : -0.1, hi = ys.length ? Math.max(...ys) : 0.1;
+        const span = Math.max(hi - lo, 0.05);                      // at least 50 µm visible range
+        const mid = (hi + lo) / 2;
+        lo = mid - span * 0.6; hi = mid + span * 0.6;
+        const n = Math.max(pts.length - 1, 1);
+        const X = (i) => PAD_L + (W - PAD_L - PAD_R) * (pts.length === 1 ? 0.5 : i / n);
+        const Y = (y) => PAD_T + (H - PAD_T - PAD_B) * (1 - (y - lo) / (hi - lo));
+        const line = (key) => pts.map((p, i) => p.value.ok && typeof p.value[key] === 'number'
+            ? `${X(i).toFixed(1)},${Y(p.value[key]).toFixed(1)}` : null).filter(Boolean).join(' ');
+        const grid = [hi - (hi - lo) * 0.1, mid, lo + (hi - lo) * 0.1].map((g) =>
+            `<line class="grid" x1="${PAD_L}" x2="${W - PAD_R}" y1="${Y(g)}" y2="${Y(g)}" vector-effect="non-scaling-stroke"/>
+             <text class="axis-label" x="${PAD_L - 6}" y="${Y(g) + 3}" text-anchor="end">${g.toFixed(3)}</text>`).join('');
+        const bad = pts.map((p, i) => p.value.ok ? '' :
+            `<rect x="${X(i) - 0.13 * em}" y="${H - PAD_B}" width="${0.26 * em}" height="${PAD_B - 2}" fill="var(--color-red)"><title>${esc(p.time)} invalid</title></rect>`).join('');
+        const dots = (key, cls) => pts.map((p, i) => p.value.ok && typeof p.value[key] === 'number'
+            ? `<circle class="${cls}" cx="${X(i)}" cy="${Y(p.value[key])}" r="${(0.17 * em).toFixed(1)}"><title>${esc(p.time)} ${key[0].toUpperCase()} ${p.value[key].toFixed(3)} mm</title></circle>` : '').join('');
+        svg.innerHTML = grid +
+            `<polyline class="line-x" points="${line('x_mm')}" fill="none" stroke-width="2" vector-effect="non-scaling-stroke"/>` +
+            `<polyline class="line-z" points="${line('z_mm')}" fill="none" stroke-width="2" vector-effect="non-scaling-stroke"/>` +
+            dots('x_mm', 'pt-x') + dots('z_mm', 'pt-z') + bad;
+    }
 
     function renderScans() {
         const body = $('scans');
         if (!scans.length) return;
         body.innerHTML = '';
-        scans.slice().reverse().forEach(({ time, value }) => {
+        scans.slice(-MAX_SCANS).reverse().forEach(({ time, value }) => {
             const tr = document.createElement('tr');
-            [time, fmtMm(value.x_mm), fmtMm(value.z_mm)].forEach((text) => {
+            [time, num(value.x_mm, 3), num(value.z_mm, 3)].forEach((text) => {
                 const td = document.createElement('td'); td.textContent = text; tr.appendChild(td);
             });
             const td = document.createElement('td');
@@ -185,17 +463,23 @@
         });
     }
 
+    // ------------------------------------------------------------ data poll
     async function refresh() {
         try {
-            const [status, prod, ctx] = await Promise.all([
+            const [status, prod, ctx, info] = await Promise.all([
                 fetch('/api/status').then((r) => r.json()),
                 fetch('/api/prod/metrics').then((r) => r.json()),
                 fetch('/api/context').then((r) => r.json()),
+                fetch('/api/info').then((r) => r.json()).catch(() => []),
             ]);
             state = status.status;
+            lastStep = status.step;
             applyState();
+            devices = {};
+            (Array.isArray(info) ? info : []).forEach((d) => { devices[d.device_id] = d; });
 
-            const v = (name) => ((ctx.variables || {})[name] || {}).value;
+            vars = ctx.variables || {};
+            const v = (name) => (vars[name] || {}).value;
             const m = prod.metrics || {};
             $('parts').textContent = v('part_count') ?? '–';
             $('cycles').textContent = `${m.completed_cycles ?? 0} cycles · ${v('scan_fail_count') ?? 0} not inserted`;
@@ -206,24 +490,115 @@
             $('scan-rate').textContent = rate(v('scan_success_count'), v('scan_try_count'));
             $('scan-sub').textContent = `${v('scan_success_count') ?? 0} / ${v('scan_try_count') ?? 0} scans`;
 
-            // Scans published by prod.scan_once(), newest last; the cursor returns only new ones.
-            const q = scanCursor === null ? '' : `&after=${scanCursor}`;
-            const data = await fetch(`/api/data/read?ch=scan${q}`).then((r) => r.json());
+            // Channels published by prod.py, newest last; the cursor returns only new samples.
+            const q = cursor === null ? '' : `&after=${cursor}`;
+            const data = await fetch(`/api/data/read?ch=scan&ch=pick&ch=insert${q}`).then((r) => r.json());
             // The app restarted (new hub, counter back near 0): read from the start next time.
-            scanCursor = (scanCursor !== null && data.cursor !== null && data.cursor < scanCursor) ? null : data.cursor;
+            cursor = (cursor !== null && data.cursor !== null && data.cursor < cursor) ? null : data.cursor;
             const now = Date.now() / 1000;
-            (data.data.scan || []).forEach(([t, value]) => {
+            const d = data.data || {};
+            (d.scan || []).forEach(([t, value]) => {
                 const when = new Date((now - (data.now - t)) * 1000);
                 scans.push({ time: when.toLocaleTimeString(), value });
             });
-            scans.splice(0, Math.max(0, scans.length - MAX_SCANS));
+            scans.splice(0, Math.max(0, scans.length - Math.max(MAX_SCANS, TREND_LEN)));
+            if ((d.pick || []).length) last.pick = d.pick[d.pick.length - 1][1];
+            if ((d.insert || []).length) last.insert = d.insert[d.insert.length - 1][1];
+
             renderScans();
+            renderTrend();
+            renderFlow(status.step);
+            setupEmbeds();
         } catch (e) {
             state = 'Off';
             applyState();
         }
     }
 
+    // ------------------------------------------------------ embedded views
+    const embeds = {};   // key -> { host, url, openUrl, reachable, loaded }
+
+    function embedUrls(key) {
+        const cfg = EMBEDS[key];
+        const host = (devices[cfg.device] && devices[cfg.device].ip_address) || cfg.host;
+        if (key === 'asyril') {
+            return { host, url: `http://${host}${cfg.path}`, openUrl: `http://${host}/` };
+        }
+        // GoPxL's web server 302-redirects a "/?…" URL that does not end in "/"
+        // by appending one, which corrupts the last parameter (viewMode=surface/).
+        // A trailing dummy "_=/" parameter avoids the redirect.
+        const noRedirect = (url) => url.endsWith('/') ? url : `${url}&_=/`;
+        if (cfg.url) return { host, url: noRedirect(cfg.url), openUrl: `http://${host}/` };
+        const params = [
+            `host=${host}`, `webPort=${cfg.webPort}`, 'visualizerOnly=true',
+            `displayedOutputs=${cfg.outputs.map(encodeURIComponent).join(',')}`,
+            'includeGraphics=true', 'includeRegions=true', `viewMode=${cfg.viewMode}`,
+        ];
+        return { host, url: noRedirect(`http://${host}/?${params.join('&')}`), openUrl: `http://${host}/` };
+    }
+
+    // The URLs are set once the device list is known (first poll), and again
+    // only if config.yaml changes a device IP.
+    function setupEmbeds() {
+        Object.keys(EMBEDS).forEach((key) => {
+            const u = embedUrls(key);
+            const e = embeds[key];
+            if (e && e.url === u.url) return;
+            embeds[key] = { ...u, reachable: null, loaded: false };
+            document.querySelector(`[data-open="${key}"]`).href = u.openUrl;
+            probe(key);
+        });
+    }
+
+    function showOverlay(key, html) {
+        const ov = document.querySelector(`#embed-${key} .overlay`);
+        if (html === null) { ov.hidden = true; return; }
+        ov.innerHTML = html;
+        ov.hidden = false;
+        const retry = ov.querySelector('button');
+        if (retry) retry.addEventListener('click', () => probe(key));
+    }
+
+    function load(key) {
+        const e = embeds[key];
+        document.querySelector(`#embed-${key} iframe`).src = e.url;
+        e.loaded = true;
+        showOverlay(key, null);
+    }
+
+    // A no-cors fetch can't read the answer but fails on a network error:
+    // enough to tell "device off / unreachable" from "device up".
+    async function probe(key) {
+        const e = embeds[key];
+        if (!e) return;
+        try {
+            await fetch(`http://${e.host}/`, { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(3000) });
+            const wasDown = e.reachable === false || !e.loaded;
+            e.reachable = true;
+            if (wasDown) load(key);
+        } catch (err) {
+            e.reachable = false;
+            showOverlay(key, `<div>${esc(EMBEDS[key].device)} web UI unreachable at <b>${esc(e.host)}</b></div>
+                              <button class="btn-task">Retry</button>`);
+        }
+    }
+
+    document.querySelectorAll('[data-reload]').forEach((b) => b.addEventListener('click', () => {
+        const key = b.dataset.reload;
+        if (!embeds[key]) return;
+        embeds[key].loaded = false;
+        probe(key);
+    }));
+
+    // Re-check every 10 s: brings a view back by itself after a device reboot,
+    // without reloading a view that is working.
+    setInterval(() => Object.keys(embeds).forEach((key) => probe(key)), 10000);
+
+    Object.keys(EMBEDS).forEach((key) => {
+        $(`embed-${key}`).style.setProperty('--embed-ratio', String(EMBEDS[key].aspect || 1.5));
+    });
+    buildFlow();
+    renderTrend();
     loadManualActions();
     refresh();
     setInterval(refresh, 1000);

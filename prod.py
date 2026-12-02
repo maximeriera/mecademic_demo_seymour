@@ -78,6 +78,9 @@ def asyril_pick(devices: Dict[str, Device], context: AppContext) -> bool:
     asyril.api.force_take_image()
     pose = or_simulated(asyril.api.get_part(), SIMULATED_PART)
     asyril.logger.info(f"Part pose response: {pose}")
+    # Custom view: last pick pose on the Asyril station (channel ``pick``).
+    context.publish("pick", {"ok": pose.get("resp") == 200,
+                             "x": pose.get("x"), "y": pose.get("y"), "rz": pose.get("rz")})
     if pose.get("resp") != 200:
         scara.logger.warning("No part pose from the feeder: pick skipped.")
         return False
@@ -248,6 +251,8 @@ def prod_cycle(devices: Dict[str, Device], context: AppContext):
             z_offset = -z_mm + float(context.get_param("insert_z_offset_mm", 0.0))
             meca_insert.logger.info(f"Scan x={x_mm} mm, z={z_mm} mm -> "
                                     f"x_offset={x_offset} mm, z_offset={z_offset} mm")
+            # Custom view: correction applied by meca_insert (channel ``insert``).
+            context.publish("insert", {"x_offset_mm": x_offset, "z_offset_mm": z_offset})
             meca_insert.api.SetVariable("x_offset", x_offset)
             meca_insert.api.SetVariable("z_offset", z_offset)
             rp.run(meca_insert, rp.INSERT_INSERT, timeout=timeout)

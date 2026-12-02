@@ -16,7 +16,7 @@ python ../mecademic_demo_app/app.py --workspace .
 
 Press **INITIALIZE**, which connects, activates and homes every robot and puts the Asyril in production. Then press **HOME**, then **START** on the Production tab. **STOP** ends after the current cycle and homes. **ABORT** stops at once.
 
-The **Custom view** link in the sidebar (`/view/`) opens a simple operator page: cell buttons, production counters, the last scans and the manual actions.
+The **Custom view** link in the sidebar (`/view/`) opens the process page, made for watching the cell rather than driving it (use the controller for that). It has a compact process flow (Asyril → SCARA pick → fixed position → LMI scan → Meca500 insert) that lights the station of the running step, the live Asyril and LMI views embedded from the devices' own web UIs, production counters, a trend of the scan X/Z, the last scans and the manual actions. See [Process page](#process-page-custom-view).
 
 ## Devices
 
@@ -79,6 +79,28 @@ In a cycle:
 
 They call the same functions as the PROD cycle (`prod.py`) and don't change the PROD counters.
 
+## Process page (custom view)
+
+`custom_view/index.html` uses no CDN and polls the app once a second (`/api/status`, `/api/info`, `/api/prod/metrics`, `/api/context`, `/api/data/read`). `prod.py` publishes three channels for it:
+
+| Channel | Published by | Value |
+|---|---|---|
+| `pick` | `asyril_pick()` | `{ok, x, y, rz}`: the pose the Asyril returned |
+| `scan` | `scan_once()` | `{ok, x_mm, z_mm}` |
+| `insert` | `prod_cycle()`, Insert part | `{x_offset_mm, z_offset_mm}`: the correction sent to `meca_insert` |
+
+The two live views are iframes pointed straight at the devices, so the browser must reach 192.168.0.x. Their hosts come from the `ip_address` values in `config.yaml`. The `EMBEDS` block at the top of the page's script holds everything else:
+
+- **Asyril**: `http://<asyril>/dashboard/image`, the EYE+ Studio dashboard in image mode (the platform image with the detected parts). Use `/dashboard` for the full dashboard. If EYE+ asks for a login inside the frame, log in once and the browser keeps the session.
+- **LMI**: GoPxL's own embed mode, `http://<sensor>/?visualizerOnly=true&displayedOutputs=…&viewMode=surface&…`. It shows the 3D surface with the ProfileCircle tool graphics and no GoPxL menus. To change what it shows:
+  1. In GoPxL, set up the view you want.
+  2. Click the chain icon next to "Pin an output" ("Copy displayed outputs for use in GoHMI").
+  3. Paste the URL into `EMBEDS.gopxl.url`.
+
+  The available output ids are listed at `http://<sensor>/api/dataSources`.
+- Every 10 s the page checks that each device answers. If one is off, its panel says so and has a Retry button; it comes back by itself. **Reload** reloads a frame and **Open … ↗** opens the full vendor UI in a new tab.
+- If visitors ever need the page from outside the 192.168.0.x network, add nginx reverse proxies on extra ports (one per device, websockets included: EYE+ uses `/stream`, GoPxL uses `ws/…`). Then point `EMBEDS` at them. A sub-path does not work because both UIs load their files from `/`.
+
 ## Params and variables (Variables tab)
 
 | Name | Kind | Default | Meaning |
@@ -111,7 +133,7 @@ The counters (`part_count` to `scan_fail_count`) reset at each PROD start and ar
 | `manual_actions.py` | Manual tab buttons |
 | `robot_programs.py` | Every robot program the workspace starts, and how each is waited for |
 | `cell_tools.py` | Framework helpers: checkpoints, parallel branches, simulation stand-ins (copied unchanged from the new-workspace skill) |
-| `custom_view/` | The operator page at `/view/` |
+| `custom_view/` | The process page at `/view/` (embedded Asyril and LMI views, see above) |
 | `backups/` | Robot backups made from Settings > Backup / Restore |
 
 ## Before the next run on hardware
